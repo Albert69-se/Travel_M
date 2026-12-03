@@ -39,5 +39,5 @@ export default function DiscoverView() {
     frame.current?.contentWindow?.postMessage({ type: 'travelm:fr-debug', enabled: showRequirements }, location.origin);
   };
   return <div style={{ height }}><iframe ref={frame} title="Discover places" className={`tm-discover-frame${panelOpen ? ' tm-discover-frame-panel' : ''}`}
-    src={`/catalog/index.html?${params}`} style={{ height: panelOpen ? undefined : height }} onLoad={sendMapKey} /></div>;
+    src={`/catalog/index.html?${params}`} allow="geolocation 'self'" style={{ height: panelOpen ? undefined : height }} onLoad={sendMapKey} /></div>;
 }

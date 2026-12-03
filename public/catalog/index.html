@@ -41,7 +41,7 @@
     <details class="disclosure"><summary>Before you go: check opening hours, access and fees</summary>
       <p>Locations are from OpenStreetMap, extracted on <strong>16 Oct 2026</strong>. These are short-listed map records, <strong>not independently verified</strong>. Confirm access, opening hours and fees before visiting.</p>
     </details>
-    <section class="toolbar" aria-label="Search and filters" data-fr="FR-2">
+    <section id="catalog-filters" class="toolbar" aria-label="Search and filters" data-fr="FR-2">
       <label class="search"><span>Search places</span><input id="query" type="search" placeholder="Search temples, waterfalls, markets…" autocomplete="off"></label>
       <label><span>Province</span><select id="province"><option value="All">Both provinces</option><option value="Chiang Mai Province">Chiang Mai</option><option value="Chiang Rai Province">Chiang Rai</option></select></label>
       <label><span>Category</span><select id="category"><option value="All">All categories</option><option value="Culture">Culture</option><option value="Nature">Nature</option><option value="Food">Food & markets</option></select></label>
@@ -51,15 +51,27 @@
     <div id="status" class="status" role="status" aria-live="polite">Loading local catalog…</div>
     <div class="content-layout">
       <section class="listing" aria-label="Matching attractions" data-fr="FR-1 · FR-2">
-        <div class="section-heading"><div><strong id="result-count">Attractions</strong> <span id="category-hint">All places</span></div>
+        <div class="section-heading"><div><strong id="result-count" tabindex="-1">Attractions</strong> <span id="category-hint">All places</span></div>
           <div class="results-controls"><label for="result-limit">Show</label><select id="result-limit"><option value="12">12</option><option value="24" selected>24</option><option value="48">48</option><option value="200">All</option></select><div class="layout-switch" role="group" aria-label="Results layout"><button id="grid-layout" type="button" aria-pressed="true">Grid</button><button id="list-layout" type="button" aria-pressed="false">List</button></div></div></div>
         <div id="items" class="places" aria-live="off"></div>
-        <button id="show-more" type="button" class="show-more" hidden>Show more places</button>
+        <nav id="pagination" class="pagination" aria-label="Attraction result pages" hidden></nav>
         <p id="empty" class="empty" hidden>No attractions match. Try different keywords or filters.</p>
       </section>
       <aside class="detail-column" aria-label="Attraction details" data-fr="FR-1 · FR-3 · FR-7" hidden>
-        <button id="back-results" class="btn back-results" type="button">← Back to browsing</button>
-        <div id="map-wrapper" hidden><div class="map-types" role="group" aria-label="Map style"><button id="roadmap-type" type="button" aria-pressed="true">Map</button><button id="satellite-type" type="button" aria-pressed="false">Satellite</button></div><div id="map" role="region" aria-label="Google map of attractions"></div><p id="map-caption" class="map-caption">Select a marker for details.</p></div>
+        <div class="panel-heading"><button id="back-results" class="btn back-results" type="button">← Back to browsing</button><button id="map-filters" class="btn" type="button" aria-expanded="false" aria-controls="catalog-filters">Filters</button></div>
+        <div id="map-wrapper" hidden>
+          <div class="map-toolbar">
+            <div class="map-types" role="group" aria-label="Map style"><button id="roadmap-type" type="button" aria-pressed="false">Map</button><button id="satellite-type" type="button" aria-pressed="true">Satellite</button></div>
+            <div class="map-actions"><button id="fit-map" class="btn" type="button" aria-label="Fit all matching places" title="Fit all matching places">⌗ <span>All places</span></button><button id="locate-map" class="btn" type="button">⌖ My location</button><button id="stop-location" class="btn" type="button" hidden>Stop location</button></div>
+          </div>
+          <p id="location-status" class="location-status" role="status" hidden></p>
+          <div class="map-stage">
+            <div id="map" role="region" aria-label="Interactive map of attractions"></div>
+            <div id="map-error" class="map-error" role="status" hidden><strong>Map unavailable</strong><p id="map-error-copy"></p><button id="retry-map" class="btn" type="button">Try again</button><button id="browse-fallback" class="btn" type="button">Browse places</button></div>
+            <section id="map-preview" class="map-preview" aria-label="Selected map place" hidden></section>
+          </div>
+          <div class="map-footer"><div class="map-legend" aria-label="Place categories"><span class="legend-culture">⌂ Culture</span><span class="legend-nature">♧ Nature</span><span class="legend-food">♨ Food & markets</span></div><p id="map-caption" class="map-caption" aria-live="polite">Select a group to zoom in, or a place to preview.</p></div>
+        </div>
         <div id="details" class="details">
           <div class="detail-placeholder"><span class="placeholder-icon" aria-hidden="true">⌖</span><h2>Select an attraction</h2><p>Open any place to see its map location, data source, and trip-planning actions.</p></div>
         </div>

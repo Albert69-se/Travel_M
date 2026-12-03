@@ -56,7 +56,9 @@ with sync_playwright() as pw:
         frame.locator('#category').select_option('Nature')
         assert all('Nature' in x for x in frame.locator('.place-meta').all_text_contents())
         frame.locator('#clear-filters').click()
-        frame.locator('#show-more').click()
+        frame.get_by_role('button', name='Next page', exact=True).click()
+        assert frame.locator('[aria-current="page"]').inner_text() == '2'
+        frame.locator('#result-limit').select_option('48')
         assert frame.locator('.place-row').count() == 48
         frame.locator('.save-mini').first.click()
         assert 'Sign in' in frame.locator('#notice').inner_text()

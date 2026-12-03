@@ -1,5 +1,9 @@
 import { filtersFromSearch } from './catalog-navigation.mjs';
 import { observePhotos } from './catalog-photos.mjs';
+import { paginate, pageNumbers, photosFirst } from './catalog-pagination.mjs';
+import { createCatalogMap } from './catalog-map.mjs';
+import { categoryStyle } from './catalog-map-model.mjs';
+import { watchLocation } from './catalog-location.mjs';
 import {
   validateCatalog, searchCatalog, toggleSave, isSaved,
   currentUser, ownedTrips, addToItinerary, mergeKnownPlace
@@ -7,7 +11,8 @@ import {
 
 const $ = id => document.getElementById(id);
 const state = { places: [], ...filtersFromSearch(location.search),
-  visible: 24, pageSize: 24, selectedId: null, view: 'list', map: null, markers: [], mapReady: false, mapKey: '' };
+  page: 1, pageSize: 24, photos: {}, selectedId: null, previewId: null, view: 'list', map: null, mapReady: false, mapKey: '', mapType: 'hybrid' };
+let mapController, mapSignature = '', stopWatch, userPoint, centerNextFix = false;
 const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, x =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[x])
 );
@@ -25,16 +30,22 @@ function toast(message) {
   toast.timeout = setTimeout(() => { $('notice').hidden = true; }, 4000);
 }
 function matches() {
-  return searchCatalog(state.places, state);
+  return photosFirst(searchCatalog(state.places, state), state.photos);
 }
 function renderResults() {
   const filtered = matches();
   $('clear-filters').hidden = !state.query && state.province === 'All' && state.category === 'All';
-  $('status').textContent = `Showing ${Math.min(state.visible, filtered.length)} of ${filtered.length} places`;
-  if (state.selectedId && !filtered.some(p => p.id === state.selectedId)) closeDetails();
+  const result = paginate(filtered, state.page, state.pageSize);
+  state.page = result.page;
+  $('status').textContent = state.view === 'map' ? `${filtered.length} places on the map · zoom in to explore` : filtered.length ? `Showing ${result.start + 1}–${result.end} of ${filtered.length} places` : 'No matching places';
+  if (state.selectedId && !filtered.some(p => p.id === state.selectedId)) {
+    if (state.view === 'map') { state.selectedId = null; $('details').innerHTML = ''; syncLayout(); }
+    else closeDetails();
+  }
+  if (state.previewId && !filtered.some(p => p.id === state.previewId)) clearMapPreview();
   $('result-count').textContent = `${filtered.length} matching attractions`;
   $('category-hint').textContent = state.province === 'All' ? 'Chiang Mai & Chiang Rai' : state.province.replace(' Province', '');
-  const visible = filtered.slice(0, state.visible);
+  const visible = result.items;
   $('items').innerHTML = visible.map(p => {
     const icon = p.category === 'Nature' ? '♧' : p.category === 'Food' ? '♨' : '⌂';
     const ptag = p.category === 'Nature' ? 'nature' : p.category === 'Food' ? 'food' : '';
@@ -52,18 +63,25 @@ function renderResults() {
   }).join('');
   observePhotos(document, state.places);
   $('empty').hidden = filtered.length !== 0;
-  $('show-more').hidden = state.visible >= filtered.length;
-  if (!$('show-more').hidden) $('show-more').textContent = `Show ${Math.min(24, filtered.length - state.visible)} more places`;
-  if (state.view === 'map' && state.mapReady) renderMapMarkers(filtered);
+  const pagination = $('pagination');
+  pagination.hidden = result.pages <= 1;
+  pagination.innerHTML = result.pages <= 1 ? '' : `<span class="pagination-summary">Page ${result.page} of ${result.pages}</span><div class="pagination-controls"><button class="page-direction" type="button" data-page="${result.page - 1}" aria-label="Previous page" ${result.page === 1 ? 'disabled' : ''}><span aria-hidden="true">←</span><span class="page-direction-label">Previous</span></button><div class="page-numbers">${pageNumbers(result.page, result.pages, matchMedia('(max-width:720px)').matches ? 1 : 2).map(page => page === null ? '<span class="page-gap" aria-hidden="true">…</span>' : `<button type="button" data-page="${page}" aria-label="Page ${page}" ${page === result.page ? 'aria-current="page"' : ''}>${page}</button>`).join('')}</div><button class="page-direction" type="button" data-page="${result.page + 1}" aria-label="Next page" ${result.page === result.pages ? 'disabled' : ''}><span class="page-direction-label">Next</span><span aria-hidden="true">→</span></button></div>`;
+  if (state.mapReady) renderMapMarkers(filtered);
 }
 function syncLayout() {
   const open = Boolean(state.selectedId) || state.view === 'map';
   document.querySelector('.detail-column').hidden = !open;
   document.querySelector('.content-layout').classList.toggle('has-detail', open);
   document.querySelector('.content-layout').classList.toggle('mobile-detail', open);
+  document.documentElement.classList.toggle('map-view', state.view === 'map');
+  document.documentElement.classList.toggle('map-detail', state.view === 'map' && Boolean(state.selectedId));
+  $('details').hidden = !state.selectedId;
+  $('map-preview').hidden = Boolean(state.selectedId) || !state.previewId;
+  $('back-results').textContent = state.view === 'map' && state.selectedId ? '← Back to map' : '← Back to browsing';
   const panel = open && matchMedia('(max-width:720px)').matches;
   document.documentElement.classList.toggle('panel-open', panel);
   if (window.parent !== window) parent.postMessage({ type: 'travelm:catalog-panel', open: panel }, location.origin);
+  requestAnimationFrame(() => mapController?.resize());
 }
 function closeDetails() {
   const previous = state.selectedId;
@@ -82,6 +100,8 @@ function selectPlace(id) {
   const p = byId(id);
   if (!p) return;
   state.selectedId = id;
+  document.documentElement.classList.remove('map-filters-open');
+  $('map-filters').setAttribute('aria-expanded', 'false');
   syncLayout();
   const q = new URL(window.location.href);
   q.searchParams.set('place', id);
@@ -164,18 +184,28 @@ function selectPlace(id) {
   if (matchMedia('(max-width:720px)').matches) window.scrollTo(0, 0);
 }
 let mapsPromise;
+function mapFailure(message) {
+  stopLocation();
+  mapController?.destroy(); mapController = null;
+  state.map = null; state.mapReady = false; mapSignature = '';
+  $('map-error-copy').textContent = message;
+  $('map-error').hidden = false;
+  $('map-caption').textContent = 'Google Maps is unavailable. You can still browse places and open their Google Maps links.';
+}
 function loadGoogleMaps() {
-  if (window.google?.maps) return Promise.resolve(window.google.maps);
-  if (!state.mapKey) return Promise.reject(Error('Google Maps is not configured.'));
+  if (window.google?.maps?.Map) return Promise.resolve(window.google.maps);
+  if (!state.mapKey) return Promise.reject(Error('Google Maps is not configured for this website.'));
   if (mapsPromise) return mapsPromise;
   mapsPromise = new Promise((resolve, reject) => {
     const script = document.createElement('script');
-    const timer = setTimeout(() => reject(Error('Google Maps timed out.')), 12000);
+    const fail = message => { clearTimeout(timer); script.remove(); reject(Error(message)); };
+    const timer = setTimeout(() => fail('Google Maps timed out. Check your connection and try again.'), 12000);
     window.__catalogMapsReady = () => { clearTimeout(timer); resolve(window.google.maps); };
     window.gm_authFailure = () => {
-      $('map-caption').textContent = 'Google Maps rejected this key or website. Open the place in Google Maps instead.';
+      const message = 'Google Maps rejected this key or website. Open the place in Google Maps instead.';
+      fail(message); mapFailure(message);
     };
-    script.onerror = () => { clearTimeout(timer); reject(Error('Google Maps could not load.')); };
+    script.onerror = () => fail('Google Maps could not load. Check your connection and try again.');
     const url = new URL('https://maps.googleapis.com/maps/api/js');
     url.searchParams.set('key', state.mapKey);
     url.searchParams.set('loading', 'async');
@@ -184,53 +214,137 @@ function loadGoogleMaps() {
   }).catch(error => { mapsPromise = null; throw error; });
   return mapsPromise;
 }
-function renderMapMarkers(places, fit = true) {
-  if (!state.mapReady || !state.map) return;
-  state.markers.forEach(marker => marker.setMap(null));
-  state.markers = [];
-  const bounds = new google.maps.LatLngBounds();
-  for (const p of places) {
-    const position = { lat: p.latitude, lng: p.longitude };
-    const marker = new google.maps.Marker({ map: state.map, position, title: p.name });
-    marker.addListener('click', () => selectPlace(p.id));
-    state.markers.push(marker); bounds.extend(position);
+function renderMapMarkers(places, fit = false) {
+  if (!state.mapReady || !mapController) return;
+  const signature = places.map(p => p.id).join(',');
+  if (signature === mapSignature && !fit) return;
+  const changed = signature !== mapSignature;
+  mapSignature = signature;
+  mapController.update(places, { fit: fit || changed });
+}
+function clearMapPreview() {
+  state.previewId = null;
+  $('map-preview').hidden = true;
+  mapController?.select(null);
+}
+function showMapPreview(place) {
+  if (!place) return;
+  state.previewId = place.id;
+  state.selectedId = null;
+  const url = new URL(location.href); url.searchParams.delete('place'); history.replaceState(null, '', url);
+  syncLayout();
+  const style = categoryStyle(place.category);
+  $('map-preview').innerHTML = `<button class="preview-close" type="button" aria-label="Close place preview">×</button>
+    <p class="preview-category" style="--marker-color:${style.color}">${style.icon} ${escapeHTML(style.label)}</p>
+    <h2>${escapeHTML(place.name)}</h2><p>${escapeHTML(place.administrativeArea.replace(' Province', ''))}</p>
+    <div class="preview-actions"><button class="btn primary" type="button" data-map-details="${place.id}">View place →</button><a class="btn" target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(place.latitude + ',' + place.longitude)}">Directions ↗</a></div>`;
+  $('map-preview').hidden = false;
+  mapController?.select(place.id);
+}
+function showMapGroup(places) {
+  state.previewId = places[0].id;
+  $('map-preview').innerHTML = '<button class="preview-close" type="button" aria-label="Close place preview">×</button><h2>Places at this spot</h2><div class="map-group-list">' +
+    places.map(p => `<button class="btn" type="button" data-map-preview="${p.id}">${escapeHTML(p.name)} · ${escapeHTML(p.category)}</button>`).join('') + '</div>';
+  $('map-preview').hidden = false;
+}
+function stopLocation() {
+  stopWatch?.(); stopWatch = null; userPoint = null; centerNextFix = false;
+  mapController?.clearLocation();
+  $('locate-map').textContent = '⌖ My location';
+  $('locate-map').disabled = false;
+  $('stop-location').hidden = true;
+  $('location-status').hidden = true;
+}
+function locate() {
+  if (!mapController || !state.mapReady) {
+    $('location-status').hidden = false;
+    $('location-status').textContent = 'Wait for the map to load, then try your location again.';
+    return;
   }
-  if (fit && places.length) state.map.fitBounds(bounds, 30);
+  if (userPoint) { mapController.showLocation(userPoint, true); return; }
+  stopWatch?.();
+  centerNextFix = true;
+  $('locate-map').disabled = true;
+  $('locate-map').textContent = 'Locating…';
+  $('stop-location').hidden = false;
+  $('location-status').hidden = false;
+  $('location-status').textContent = 'Allow location access in your browser. Waiting for a fresh position…';
+  stopWatch = watchLocation(navigator.geolocation, window.isSecureContext, point => {
+    userPoint = point;
+    mapController?.showLocation(point, centerNextFix);
+    centerNextFix = false;
+    $('locate-map').disabled = false;
+    $('locate-map').textContent = '⌖ Recenter';
+    $('location-status').textContent = `Live location · ±${Math.round(point.accuracy)} m${point.accuracy > 500 ? ' · approximate; device location may be imprecise' : ''}. Position is not saved.`;
+  }, (error, recovering = false) => {
+    userPoint = null;
+    mapController?.clearLocation();
+    $('locate-map').disabled = false;
+    $('locate-map').textContent = '⌖ Retry location';
+    $('stop-location').hidden = !recovering;
+    $('location-status').textContent = error.message + (recovering ? ' Waiting for a new fix.' : '');
+    // Recovery updates the dot without pulling the camera away from a manual pan.
+  });
 }
 async function showGoogleMap(place = null) {
   $('map-wrapper').hidden = false;
+  $('map-error').hidden = true;
   $('map-caption').textContent = 'Loading Google Maps…';
   try {
     const maps = await loadGoogleMaps();
-    if ($('map-wrapper').hidden) return;
-    if (!state.map) state.map = new maps.Map($('map'), {
-      center: { lat: 19.4, lng: 99.4 }, zoom: 8,
-      mapTypeControl: false,
-      streetViewControl: false, fullscreenControl: false, gestureHandling: 'cooperative',
-    });
+    if (!state.selectedId && state.view !== 'map') return;
+    if (!mapController) {
+      mapController = createCatalogMap(maps, $('map'), {
+        onSelect: place => state.view === 'map' ? showMapPreview(place) : selectPlace(place.id), onGroup: showMapGroup,
+        onCount: ({ total, visible }) => {
+          $('map-caption').textContent = total ? `${visible} of ${total} places in view · select a group to zoom in, or a place to preview.` : 'No places match your filters. Change or clear the filters to explore.';
+        },
+      });
+      state.map = mapController.map;
+      mapController.setType(state.mapType);
+    }
     state.mapReady = true;
-    renderMapMarkers(matches(), !place);
-    if (place) { state.map.setCenter({ lat: place.latitude, lng: place.longitude }); state.map.setZoom(14); }
-    $('map-caption').textContent = 'Switch to Satellite for aerial imagery. Select a marker to explore a place.';
-  } catch {
-    $('map-caption').textContent = 'Google Maps is unavailable. Use the Google Maps link in place details.';
-  }
+    renderMapMarkers(matches());
+    mapController.resize();
+    // A later user action wins over a stale map-loading request.
+    const current = byId(state.selectedId);
+    if (place && current?.id === place.id) mapController.focus(current);
+  } catch (error) { mapFailure(error.message); }
 }
 function showMap() {
+  state.view = 'map';
+  state.selectedId = null;
+  clearMapPreview();
   $('map-mode').classList.add('active'); $('map-mode').setAttribute('aria-pressed', 'true');
   $('list-mode').classList.remove('active'); $('list-mode').setAttribute('aria-pressed', 'false');
-  state.view = 'map';
   syncLayout();
+  renderResults();
   showGoogleMap();
 }
 function setView(view) {
   if (view === 'map') { showMap(); return; }
   state.view = 'list';
+  stopLocation();
+  clearMapPreview();
+  document.documentElement.classList.remove('map-filters-open');
+  $('map-filters').setAttribute('aria-expanded', 'false');
   syncLayout();
   $('map-wrapper').hidden = !state.selectedId;
   $('list-mode').classList.add('active'); $('list-mode').setAttribute('aria-pressed', 'true');
   $('map-mode').classList.remove('active'); $('map-mode').setAttribute('aria-pressed', 'false');
+  renderResults();
 }
+function backFromPanel() {
+  if (state.view === 'map' && state.selectedId) {
+    const place = byId(state.selectedId);
+    state.selectedId = null;
+    const url = new URL(location.href); url.searchParams.delete('place'); history.replaceState(null, '', url);
+    syncLayout();
+    if (place) showMapPreview(place);
+    requestAnimationFrame(() => mapController?.resize());
+  } else closeDetails();
+}
+window.addEventListener('pagehide', () => { stopLocation(); mapController?.destroy(); mapController = null; state.mapReady = false; });
 window.addEventListener('message', event => {
   if (event.origin !== location.origin || event.source !== parent) return;
   if (event.data?.type === 'travelm:fr-debug') {
@@ -241,38 +355,76 @@ window.addEventListener('message', event => {
   state.mapKey = typeof event.data.key === 'string' ? event.data.key : '';
   if (state.selectedId || state.view === 'map') showGoogleMap(byId(state.selectedId));
 });
-matchMedia('(max-width:720px)').addEventListener('change', syncLayout);
+matchMedia('(max-width:720px)').addEventListener('change', () => { syncLayout(); renderResults(); });
 function bindEvents() {
   $('query').value = state.query;
   $('province').value = state.province;
   $('category').value = state.category;
   for (const [id, type] of [['roadmap-type', 'roadmap'], ['satellite-type', 'hybrid']]) {
     $(id).addEventListener('click', () => {
-      if (!state.mapReady) return;
-      state.map.setMapTypeId(type);
+      state.mapType = type;
+      mapController?.setType(type);
       $('roadmap-type').setAttribute('aria-pressed', String(type === 'roadmap'));
       $('satellite-type').setAttribute('aria-pressed', String(type === 'hybrid'));
     });
   }
-  $('back-results').addEventListener('click', closeDetails);
-  document.addEventListener('keydown', event => { if (event.key === 'Escape') closeDetails(); });
+  $('back-results').addEventListener('click', backFromPanel);
+  $('browse-fallback').addEventListener('click', closeDetails);
+  $('retry-map').addEventListener('click', () => showGoogleMap(byId(state.selectedId)));
+  $('fit-map').addEventListener('click', () => mapController?.fit());
+  $('locate-map').addEventListener('click', locate);
+  $('stop-location').addEventListener('click', stopLocation);
+  $('map-filters').addEventListener('click', () => {
+    const open = document.documentElement.classList.toggle('map-filters-open');
+    $('map-filters').setAttribute('aria-expanded', String(open));
+    if (open) $('query').focus();
+  });
+  $('map-preview').addEventListener('click', event => {
+    if (event.target.closest('.preview-close')) { clearMapPreview(); return; }
+    const detail = event.target.closest('[data-map-details]');
+    if (detail) selectPlace(detail.dataset.mapDetails);
+    const preview = event.target.closest('[data-map-preview]');
+    if (preview) {
+      if (state.view === 'map') showMapPreview(byId(preview.dataset.mapPreview));
+      else selectPlace(preview.dataset.mapPreview);
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    if (document.documentElement.classList.contains('map-filters-open')) {
+      document.documentElement.classList.remove('map-filters-open');
+      $('map-filters').setAttribute('aria-expanded', 'false'); $('map-filters').focus();
+    } else if (state.previewId && !state.selectedId) clearMapPreview();
+    else backFromPanel();
+  });
   $('clear-filters').addEventListener('click', () => {
-    state.query = ''; state.province = 'All'; state.category = 'All'; state.visible = state.pageSize;
+    state.query = ''; state.province = 'All'; state.category = 'All'; state.page = 1;
     $('query').value = ''; $('province').value = 'All'; $('category').value = 'All';
     renderResults(); $('query').focus();
   });
-  $('query').addEventListener('input', event => { state.query = event.target.value; state.visible = state.pageSize; renderResults(); });
+  $('query').addEventListener('input', event => { state.query = event.target.value; state.page = 1; renderResults(); });
   for (const id of ['province', 'category']) {
     $(id).addEventListener('change', event => {
-      state[id] = event.target.value; state.visible = state.pageSize; renderResults();
+      state[id] = event.target.value; state.page = 1; renderResults();
     });
   }
-  $('result-limit').addEventListener('change', event => { state.pageSize = Number(event.target.value); state.visible = state.pageSize; renderResults(); });
+  $('result-limit').addEventListener('change', event => { state.pageSize = Number(event.target.value); state.page = 1; renderResults(); });
   for (const layout of ['grid', 'list']) $(layout + '-layout').addEventListener('click', () => {
     $('items').classList.toggle('list-layout', layout === 'list');
     for (const option of ['grid', 'list']) $(option + '-layout').setAttribute('aria-pressed', String(option === layout));
   });
-  $('show-more').addEventListener('click', () => { state.visible += 24; renderResults(); });
+  $('pagination').addEventListener('click', event => {
+    const button = event.target.closest('[data-page]');
+    if (!button || button.disabled) return;
+    state.page = Number(button.dataset.page);
+    renderResults();
+    const listing = document.querySelector('.listing');
+    if (window.frameElement) {
+      const top = parent.scrollY + window.frameElement.getBoundingClientRect().top + listing.getBoundingClientRect().top - 20;
+      parent.scrollTo({ top, behavior: 'smooth' });
+    } else listing.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('result-count').focus({ preventScroll: true });
+  });
   $('list-mode').addEventListener('click', () => setView('list'));
   $('map-mode').addEventListener('click', () => setView('map'));
   $('items').addEventListener('click', event => {
@@ -302,6 +454,7 @@ async function start() {
       return resp.json();
     }));
     state.places = validateCatalog(files);
+    state.photos = await fetch('/data/catalog-photos.json', { cache: 'no-cache' }).then(r => r.ok ? r.json() : {}).catch(() => ({}));
     $('status').textContent = '200 sourced attractions · 100 Chiang Mai · 100 Chiang Rai · source extract 16 Oct 2026';
     renderResults();
     const direct = new URLSearchParams(location.search).get('place');
